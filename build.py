@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""施工照片一覽 v1.0：把一個案子的施工照片，照日期排成一頁網頁（可以列印、可以傳給業主看）。
+"""施工照片一覽 v1.0.1：把一個案子的施工照片，照日期排成一頁網頁（可以列印、可以傳給業主看）。
 
 只用 Python 內建的東西，不用另外裝套件；不連網路；不刪、不改任何照片。
 只讀「案件/<案名>/資料/」這一層的 照片_*.jpg / .jpeg / .png，不進 機密/、帳/ 或其他子資料夾。
@@ -12,9 +12,9 @@
   （Windows 找不到 python3 就用 py）
 檔名規則：照片_<案子>_<拍什麼>_<月日四碼>.jpg，例：照片_林宅_拆除完成_1207.jpg
 """
-import argparse, html, os, re, sys
+import argparse, datetime, html, os, re, sys, urllib.parse
 
-VERSION = "1.0"
+VERSION = "1.0.1"
 PAT = re.compile(r"^照片_(?P<case>[^_]+)_(?P<what>.+)_(?P<md>\d{4})\.(?P<ext>jpe?g|png)$", re.I)
 MAX_PHOTOS = 300
 
@@ -35,7 +35,9 @@ def find_photos(data_dir):
             continue
         md = m.group("md")
         mm, dd = int(md[:2]), int(md[2:])
-        if not (1 <= mm <= 12 and 1 <= dd <= 31):
+        try:
+            datetime.date(2000, mm, dd)  # 2000 是閏年，0229 也算對
+        except ValueError:
             skipped.append(f)
             continue
         ok.append({"file": f, "what": m.group("what"), "mm": mm, "dd": dd})
@@ -43,6 +45,10 @@ def find_photos(data_dir):
 
 
 def main():
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")  # 繁中 Windows 的終端機是 cp950，先換成 UTF-8 才印得出中文以外的符號
+    except Exception:
+        pass
     ap = argparse.ArgumentParser(description="施工照片一覽：照日期排成一頁網頁")
     ap.add_argument("--case", required=True, help="案件資料夾，例：案件/廚房翻修_林宅")
     ap.add_argument("--out", help="輸出的網頁（預設 <案件>/成品/施工照片一覽_<案名>.html）")
@@ -55,8 +61,8 @@ def main():
         sys.exit(f"找不到 {data_dir}。--case 要給案件資料夾（裡面有「資料」那一層），例：案件/廚房翻修_林宅")
     name = os.path.basename(case_dir)
     out = os.path.normpath(a.out or os.path.join(case_dir, "成品", f"施工照片一覽_{name}.html"))
-    if "機密" in out.split(os.sep):
-        sys.exit("一覽網頁是給人看的，不要放進 機密/。換一個輸出位置。")
+    if {"機密", "帳"} & set(out.replace("\\", "/").split("/")):
+        sys.exit("一覽網頁是給人看的，不要放進 機密/ 或 帳/。換一個輸出位置。")
     if not out.lower().endswith(".html"):
         sys.exit("輸出要是 .html 檔")
 
@@ -71,7 +77,10 @@ def main():
     photos.sort(key=lambda p: (p["mm"], p["dd"], p["file"]))
 
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-    rel_base = os.path.relpath(data_dir, os.path.dirname(out) or ".")
+    try:
+        rel_base = os.path.relpath(data_dir, os.path.dirname(out) or ".")
+    except ValueError:  # Windows 跨磁碟機時沒有相對路徑，改用完整路徑
+        rel_base = os.path.abspath(data_dir)
     title = a.title or f"{name.split('_')[-1]} 施工照片"
     groups, cur = [], None
     for p in photos:
@@ -83,7 +92,7 @@ def main():
     body = []
     for key, ps in groups:
         cells = "".join(
-            f'<figure><img src="{html.escape(os.path.join(rel_base, p["file"]).replace(os.sep, "/"))}" alt="{html.escape(p["what"])}" loading="lazy">'
+            f'<figure><img src="{html.escape(urllib.parse.quote(os.path.join(rel_base, p["file"]).replace(os.sep, "/"), safe="/:"))}" alt="{html.escape(p["what"])}" loading="lazy">'
             f'<figcaption>{html.escape(p["what"])}</figcaption></figure>' for p in ps)
         body.append(f'<section><h2>{key}</h2><div class="grid">{cells}</div></section>')
     page = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -102,7 +111,7 @@ figure{{margin:0;break-inside:avoid}}img{{width:100%;height:180px;object-fit:cov
     for key, ps in groups:
         print(f"  {key}：" + "、".join(p["what"] for p in ps))
     if skipped:
-        print(f"⚠ 檔名還沒照規則改、沒放進來的 {len(skipped)} 張：" + "、".join(skipped[:20]) + "（請 AI 先照 照片_<案子>_<拍什麼>_<月日>.jpg 改名）")
+        print(f"注意：檔名還沒照規則改、沒放進來的 {len(skipped)} 張：" + "、".join(skipped[:20]) + "（請 AI 先照 照片_<案子>_<拍什麼>_<月日>.jpg 改名）")
     print("子資料夾（機密、帳…）沒有讀。")
 
 
